@@ -29,16 +29,28 @@ jobs:
       - name: Apply Vulkan sources
         run: |
           set -euo pipefail
-          if [ -f PS2Recomp/android/app/src/main/java/com/genisson/sotc/NativeEnvironment.java ]; then
+          if [ -f PS2Recomp/ps2xRuntime/src/lib/ps2_iso9660.cpp ]; then
             echo "Sources already contain the Vulkan changes; skipping."
             exit 0
           fi
           test -f .github/vulkan-sources.b64 || { echo "::error::.github/vulkan-sources.b64 is missing"; exit 1; }
           tr -d ' \t\r\n' < .github/vulkan-sources.b64 | base64 -d > "$RUNNER_TEMP/vulkan-sources.tar.gz"
-          echo "ec3ed9d8959f1dd408dd1e1597a94b25ff3425fec7eeceaf532c3dac9befe2ba  $RUNNER_TEMP/vulkan-sources.tar.gz" | sha256sum -c - || { echo "::error::vulkan-sources.b64 was altered while copying (hash mismatch)"; exit 1; }
+          echo "22ac78a7352a14290e54a30ef0b13d578ab3e20a54cfd784e6a0750cc80feb45  $RUNNER_TEMP/vulkan-sources.tar.gz" | sha256sum -c - || { echo "::error::vulkan-sources.b64 was altered while copying (hash mismatch)"; exit 1; }
           if tar tzf "$RUNNER_TEMP/vulkan-sources.tar.gz" | grep -E '(^/|\.\.)'; then echo "::error::unsafe path in archive"; exit 1; fi
           tar xzf "$RUNNER_TEMP/vulkan-sources.tar.gz"
           tar tzf "$RUNNER_TEMP/vulkan-sources.tar.gz"
+      - name: ISO reader tests (non-blocking)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/isotest/stub" && echo '#pragma once' > "$RUNNER_TEMP/isotest/stub/raylib.h"
+          R=PS2Recomp/ps2xRuntime
+          g++ -std=c++20 -O1 -Wall -Wextra tests/native/iso9660_image.cpp $R/src/lib/ps2_iso9660.cpp -o "$RUNNER_TEMP/isotest/iso"
+          "$RUNNER_TEMP/isotest/iso" --write "$RUNNER_TEMP/isotest/test.iso"
+          g++ -std=c++20 -O1 -I$R/include -I$R/src/lib -IPS2Recomp/ps2xIOP/include -I"$RUNNER_TEMP/isotest/stub" \
+            tests/native/iso_vfs.cpp $R/src/lib/ps2_vfs.cpp $R/src/lib/ps2_rom_device.cpp $R/src/lib/ps2_iso9660.cpp \
+            PS2Recomp/ps2xIOP/src/ps2_path.cpp -o "$RUNNER_TEMP/isotest/vfs"
+          "$RUNNER_TEMP/isotest/vfs" "$RUNNER_TEMP/isotest/test.iso"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
