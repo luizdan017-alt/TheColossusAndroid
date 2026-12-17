@@ -35,7 +35,7 @@ jobs:
           fi
           test -f .github/vulkan-sources.b64 || { echo "::error::.github/vulkan-sources.b64 is missing"; exit 1; }
           tr -d ' \t\r\n' < .github/vulkan-sources.b64 | base64 -d > "$RUNNER_TEMP/vulkan-sources.tar.gz"
-          echo "22ac78a7352a14290e54a30ef0b13d578ab3e20a54cfd784e6a0750cc80feb45  $RUNNER_TEMP/vulkan-sources.tar.gz" | sha256sum -c - || { echo "::error::vulkan-sources.b64 was altered while copying (hash mismatch)"; exit 1; }
+          echo "010466a79e6653eef324c1e05be2c51a59d0841adaeb56212f67f93e35bb3af5  $RUNNER_TEMP/vulkan-sources.tar.gz" | sha256sum -c - || { echo "::error::vulkan-sources.b64 was altered while copying (hash mismatch)"; exit 1; }
           if tar tzf "$RUNNER_TEMP/vulkan-sources.tar.gz" | grep -E '(^/|\.\.)'; then echo "::error::unsafe path in archive"; exit 1; fi
           tar xzf "$RUNNER_TEMP/vulkan-sources.tar.gz"
           tar tzf "$RUNNER_TEMP/vulkan-sources.tar.gz"
