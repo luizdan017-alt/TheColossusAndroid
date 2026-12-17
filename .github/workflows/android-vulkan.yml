@@ -1,0 +1,125 @@
+name: Android Vulkan test APK
+
+# Builds the portable APK with the experimental Vulkan backend compiled in.
+# Run it from the Actions tab (Run workflow), or push to the branch "vulkan-build".
+# The APK is a debug build, signed with a key created on the runner: it cannot update an
+# installed app that was signed with a different key (see the artifact notes below).
+on:
+  workflow_dispatch:
+    inputs:
+      env_spec:
+        description: 'Native switches: SOTC_NAME=value pairs separated by ;'
+        required: false
+        default: 'SOTC_ANDROID_FRAME_STATS=1;SOTC_VULKAN_GEOMETRY_TIMESTAMPS=1'
+  push:
+    branches: [vulkan-build]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      FFMPEG_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply Vulkan sources
+        run: |
+          set -euo pipefail
+          if [ -f PS2Recomp/android/app/src/main/java/com/genisson/sotc/NativeEnvironment.java ]; then
+            echo "Sources already contain the Vulkan changes; skipping."
+            exit 0
+          fi
+          test -f .github/vulkan-sources.b64 || { echo "::error::.github/vulkan-sources.b64 is missing"; exit 1; }
+          tr -d ' \t\r\n' < .github/vulkan-sources.b64 | base64 -d > "$RUNNER_TEMP/vulkan-sources.tar.gz"
+          echo "ec3ed9d8959f1dd408dd1e1597a94b25ff3425fec7eeceaf532c3dac9befe2ba  $RUNNER_TEMP/vulkan-sources.tar.gz" | sha256sum -c - || { echo "::error::vulkan-sources.b64 was altered while copying (hash mismatch)"; exit 1; }
+          if tar tzf "$RUNNER_TEMP/vulkan-sources.tar.gz" | grep -E '(^/|\.\.)'; then echo "::error::unsafe path in archive"; exit 1; fi
+          tar xzf "$RUNNER_TEMP/vulkan-sources.tar.gz"
+          tar tzf "$RUNNER_TEMP/vulkan-sources.tar.gz"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: SDK and NDK
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.31.6'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/3.31.6/bin" >> "$GITHUB_PATH"
+      - name: Build pinned FFmpeg dependencies for ARM64
+        run: |
+          source_archive="$RUNNER_TEMP/ffmpeg-7.1.5.tar.xz"
+          curl --fail --location --retry 3 --output "$source_archive" https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
+          printf '%s  %s\n' de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f "$source_archive" | sha256sum -c -
+          tar -xJf "$source_archive" -C "$RUNNER_TEMP"
+          bash tools/android/build_ffmpeg.sh "$RUNNER_TEMP/ffmpeg-7.1.5" "$RUNNER_TEMP/sotc-ffmpeg"
+      - name: Build the ARM64 preparation kit with the Vulkan backend
+        run: |
+          cmake -S PS2Recomp -B "$RUNNER_TEMP/sotc-kit-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_ANDROID_KIT=ON \
+            -DPS2X_ENABLE_VULKAN=ON \
+            -DPS2X_ENABLE_FFMPEG=ON -DPS2X_ANDROID_FFMPEG_ROOT="$RUNNER_TEMP/sotc-ffmpeg" \
+            -DPS2X_ENABLE_AGRESSIVE_LOGS=OFF -DPS2X_ENABLE_IOP_RPC_TRACE=OFF \
+            -DPS2X_ENABLE_DEBUG_UI=OFF
+          cmake --build "$RUNNER_TEMP/sotc-kit-build" --target sotc_android_kit --parallel 2
+          python3 tools/android/stage_on_device_kit.py \
+            --ndk "$ANDROID_NDK_HOME" --runtime-stage "$RUNNER_TEMP/sotc-kit-build/android-kit/stage" \
+            --downloads "$RUNNER_TEMP/sotc-kit-downloads" --output "$RUNNER_TEMP/sotc-apk-kit"
+      - name: Pipeline cache and native environment checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/sotc-java-check"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/sotc-java-check" \
+            PS2Recomp/android/app/src/main/java/com/genisson/sotc/NativeEnvironment.java \
+            tests/android/NativeEnvironmentCheck.java
+          java -cp "$RUNNER_TEMP/sotc-java-check" com.genisson.sotc.NativeEnvironmentCheck
+      - name: Build the portable APK
+        working-directory: PS2Recomp/android
+        env:
+          # Passed through the environment, never pasted into the script (workflow input is untrusted text).
+          SOTC_ENV_SPEC: ${{ inputs.env_spec || 'SOTC_ANDROID_FRAME_STATS=1;SOTC_VULKAN_GEOMETRY_TIMESTAMPS=1' }}
+        run: |
+          bash gradlew assembleDebug \
+            -PsotcPortable=true -PsotcOnDeviceKit="$RUNNER_TEMP/sotc-apk-kit" \
+            -PsotcExperimentalVulkan=true "-PsotcEnv=$SOTC_ENV_SPEC" \
+            --no-daemon --max-workers=2
+      - name: Collect the APK
+        run: |
+          out="$RUNNER_TEMP/sotc-vulkan-apk"
+          mkdir -p "$out"
+          cp PS2Recomp/android/app/build/outputs/apk/debug/app-debug.apk "$out/ShadowOfTheColossus-android-arm64-vulkan-debug.apk"
+          (cd "$out" && sha256sum ShadowOfTheColossus-android-arm64-vulkan-debug.apk > ShadowOfTheColossus-android-arm64-vulkan-debug.apk.sha256)
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sotc-vulkan-android-arm64-debug
+          path: ${{ runner.temp }}/sotc-vulkan-apk/
+          if-no-files-found: error
+          compression-level: 0
+      # Informational: these checks were written for the project's own APK. A failure here is
+      # worth reading but does not make the APK unusable.
+      - name: Verify the APK contents, signature and alignment
+        continue-on-error: true
+        run: |
+          apk=PS2Recomp/android/app/build/outputs/apk/debug/app-debug.apk
+          python3 tools/android/verify_on_device_apk.py "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ runner.temp }}/sotc-kit-build/CMakeFiles/CMakeConfigureLog.yaml
+            ${{ runner.temp }}/sotc-kit-build/CMakeFiles/CMakeError.log
+            ${{ runner.temp }}/sotc-kit-build/CMakeFiles/CMakeOutput.log
+            PS2Recomp/android/app/build/reports/**
+          if-no-files-found: ignore
